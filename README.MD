@@ -68,7 +68,7 @@ node extractTranscript.js <input_file> <output_file> [--timestamps]
 
 ## Set up for fetchTranscripts.py script
 
-For this script to work, you need to create a `config.json` file. You can modify [config.json.example](config.json.example) to fill in your information. The steps are taken from this [post](https://blog.alexbeals.com/posts/downloading-arbitrary-apple-podcast-episode-transcripts#alternative-script). Once you obtain the "x-request-timestamp" and "X-Apple-ActionSignature", run the `get_bearer_token()` function in `fetchTranscripts.py` to get the bearer token, which can be reused for 30 days. After that, fetchTranscripts.py should work properly (see the demo above).
+For this script to work, you need to create a `config.json` file. You can modify [config.json.example](config.json.example) to fill in your information. The steps are taken from this [post](https://blog.alexbeals.com/posts/downloading-arbitrary-apple-podcast-episode-transcripts#alternative-script). Once you obtain the "x-request-timestamp" and "X-Apple-ActionSignature", put them in `config.json` as `timestamp` and `signature`. You can leave `bearer_token` as a placeholder: `fetchTranscripts.py` automatically fetches a new bearer token (valid for about 30 days) and saves it to `config.json` whenever the token is missing or expired. The signature reportedly never expires, so you normally only need to capture it once (see the demo above).
 
 If you need help to download raw TTML files or the converted transcripts for any show, I can help you with a small fee (contact me AT akin-00.dowered AT icloud.com).
 

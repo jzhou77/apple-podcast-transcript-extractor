@@ -5,6 +5,8 @@ import os
 import argparse
 import sqlite3
 import re
+import time
+import base64
 from pathlib import Path
 from datetime import datetime
 from podcast_db import query_all_episodes_for_show, query_show_info
@@ -21,25 +23,41 @@ def load_config():
     with open(config_path, "r") as f:
         config = json.load(f)
 
-    # Validate required fields
-    if not config.get("bearer_token"):
-        print("Error: bearer_token not found in config.json")
-        sys.exit(1)
+    if token_expired(config.get("bearer_token")):
+        if not (config.get("timestamp") and config.get("signature")):
+            print("Error: bearer_token missing/expired and no timestamp/signature in config.json")
+            sys.exit(1)
+        print("Bearer token missing or expired; fetching a new one...")
+        config["bearer_token"] = get_bearer_token(config)
+        with open(config_path, "w") as f:
+            json.dump(config, f, indent=2)
 
     return config
 
 
+def token_expired(token, margin=300):
+    """True if the JWT is missing, malformed, or expires within `margin` seconds."""
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload))["exp"]
+        return exp - time.time() < margin
+    except Exception:
+        return True
+
+
 def get_bearer_token(config):
     url = f"https://sf-api-token-service.itunes.apple.com/apiToken?clientClass=apple&clientId=com.apple.podcasts.macos&os=OS%20X&osVersion=15.5&productVersion=1.1.0&version=2"
-    bearer_token = requests.get(
+    resp = requests.get(
         url,
         headers={
             "x-request-timestamp": config["timestamp"],
             "X-Apple-ActionSignature": config["signature"],
             "X-Apple-Store-Front": "143441-1,42 t:podcasts1",
         },
-    ).json()["token"]
-    return bearer_token
+    )
+    resp.raise_for_status()
+    return resp.json()["token"]
 
 
 def sanitize_filename(filename):
