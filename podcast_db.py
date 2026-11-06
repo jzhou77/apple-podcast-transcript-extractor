@@ -1,6 +1,32 @@
 from datetime import datetime
 import os
+import re
 import sqlite3
+
+PODCASTS_GROUP_DIR = os.path.expanduser(
+    "~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts"
+)
+DEFAULT_DB_PATH = os.path.join(PODCASTS_GROUP_DIR, "Documents/MTLibrary.sqlite")
+DEFAULT_TTML_DIR = os.path.join(PODCASTS_GROUP_DIR, "Library/Cache/Assets/TTML")
+
+# Core Data timestamps (e.g. ZPUBDATE) are seconds since 2001-01-01 UTC.
+CORE_DATA_EPOCH_OFFSET = 978307200
+
+# Episode columns that can hold a transcript identifier. An identifier is the
+# TTML file's path relative to DEFAULT_TTML_DIR, e.g.
+#   PodcastContent221/v4/8f/76/87/<asset-uuid>/transcript_<id>.ttml
+# The app stores the file on disk as "<identifier>-<id>.ttml".
+TRANSCRIPT_ID_COLUMNS = (
+    "ZTRANSCRIPTIDENTIFIER",
+    "ZFREETRANSCRIPTIDENTIFIER",
+    "ZENTITLEDTRANSCRIPTIDENTIFIER",
+)
+
+_TRANSCRIPT_NUM_RE = re.compile(r"transcript_(\d+)\.ttml")
+
+
+def core_data_to_datetime(ts):
+    return datetime.fromtimestamp(ts + CORE_DATA_EPOCH_OFFSET) if ts else None
 
 
 def query_episode_metadata(db, transcript_identifier):
@@ -141,6 +167,117 @@ def query_all_episodes_for_show(db, store_collection_id):
             f"Database query error for store_collection_id {store_collection_id}: {e}"
         )
         return []
+
+
+def find_shows(db, query):
+    """
+    Find podcasts by store collection ID (all digits) or by a case-insensitive
+    substring of the title.
+
+    Returns:
+        List of (store_collection_id, title) tuples
+    """
+    if str(query).isdigit():
+        sql = "SELECT ZSTORECOLLECTIONID, ZTITLE FROM ZMTPODCAST WHERE ZSTORECOLLECTIONID = ?"
+        params = (int(query),)
+    else:
+        sql = """SELECT ZSTORECOLLECTIONID, ZTITLE FROM ZMTPODCAST
+                 WHERE ZTITLE LIKE ? AND ZSTORECOLLECTIONID IS NOT NULL
+                 ORDER BY ZTITLE COLLATE NOCASE"""
+        params = (f"%{query}%",)
+    return db.execute(sql, params).fetchall()
+
+
+def index_cached_ttml_files(ttml_dir=DEFAULT_TTML_DIR):
+    """
+    Index the TTML files the Podcasts app has cached on disk.
+
+    Returns:
+        (by_identifier, by_number): by_identifier maps a transcript identifier
+        (path relative to ttml_dir, without the "-<id>.ttml" suffix) to a file
+        path; by_number maps the numeric id in "transcript_<id>.ttml" to the
+        newest cached file with that id.
+    """
+    by_identifier = {}
+    by_number = {}
+    for dirpath, _, filenames in os.walk(ttml_dir):
+        for name in filenames:
+            if not name.endswith(".ttml"):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ttml_dir)
+            identifier = re.sub(r"(.+\.ttml)-\d+\.ttml$", r"\1", rel)
+            by_identifier[identifier] = path
+
+            match = _TRANSCRIPT_NUM_RE.search(identifier)
+            if match:
+                num = int(match.group(1))
+                prev = by_number.get(num)
+                if prev is None or os.path.getmtime(path) > os.path.getmtime(prev):
+                    by_number[num] = path
+    return by_identifier, by_number
+
+
+def find_cached_transcripts_for_show(db, store_collection_id, ttml_dir=DEFAULT_TTML_DIR):
+    """
+    List every episode of a show along with its locally cached TTML file, if any.
+
+    The database only holds transcript metadata (identifier + short snippet);
+    the full transcript lives in a TTML file under ttml_dir. The identifier
+    stored in the database changes when Apple re-issues a transcript, so a
+    cached file may sit under an older path. Matching therefore tries the
+    exact identifiers first, then falls back to the numeric transcript id.
+
+    Returns:
+        List of episode dicts (newest first) from query_all_episodes_for_show,
+        each extended with:
+          "ttml_path":  path to the cached TTML file, or None
+          "match":      "identifier", "number", or None
+          "has_transcript": True if the database says a transcript exists
+    """
+    by_identifier, by_number = index_cached_ttml_files(ttml_dir)
+
+    query = f"""
+        SELECT
+            e.ZSTORETRACKID, e.ZTITLE, e.ZPUBDATE, e.ZDURATION, e.ZUUID,
+            {", ".join("e." + c for c in TRANSCRIPT_ID_COLUMNS)}
+        FROM ZMTEPISODE e
+        JOIN ZMTPODCAST p ON e.ZPODCAST = p.Z_PK
+        WHERE p.ZSTORECOLLECTIONID = ?
+        ORDER BY e.ZPUBDATE DESC
+    """
+    episodes = []
+    for row in db.execute(query, (store_collection_id,)):
+        track_id, title, pub_date, duration, uuid = row[:5]
+        identifiers = [i for i in row[5:] if i]
+
+        ttml_path, match = None, None
+        for ident in identifiers:
+            if ident in by_identifier:
+                ttml_path, match = by_identifier[ident], "identifier"
+                break
+        if ttml_path is None:
+            numbers = [int(m.group(1)) for i in identifiers
+                       if (m := _TRANSCRIPT_NUM_RE.search(i))]
+            if track_id:
+                numbers.append(track_id)
+            for num in numbers:
+                if num in by_number:
+                    ttml_path, match = by_number[num], "number"
+                    break
+
+        episodes.append({
+            "episode_id": track_id,
+            "episode_title": title,
+            "pub_date": pub_date,
+            "duration": duration,
+            "episode_uuid": uuid,
+            "transcript_id": row[5],
+            "has_transcript": bool(identifiers),
+            "ttml_path": ttml_path,
+            "match": match,
+        })
+    return episodes
 
 
 if __name__ == "__main__":

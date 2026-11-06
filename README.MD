@@ -66,11 +66,50 @@ For example:
 node extractTranscript.js <input_file> <output_file> [--timestamps]
 ```
 
+### One Podcast Mode
+
+Extract every transcript the Podcasts app has cached for one show, by store collection ID (see `python3 listPodcasts.py`) or by part of its title:
+
+```bash
+python3 extractTranscript.py --show "Think Fast" --list        # cached episodes (-v: all episodes)
+python3 extractTranscript.py --show 1494989268 --timestamps    # -> transcripts/<podcast title>/<date> <episode>.txt
+```
+
+At the end it reports how many episodes have a transcript on Apple's servers but not on disk, and prints the `fetchTranscripts.py` command that downloads them.
+
+## How the Podcasts app stores transcripts
+
+The SQLite database holds only transcript metadata. The full transcript is a TTML file in the cache.
+
+- `ZMTPODCAST` (one row per show). Episodes link to it through `ZMTEPISODE.ZPODCAST = ZMTPODCAST.Z_PK`. `ZSTORECOLLECTIONID` is the show ID.
+- `ZMTEPISODE` (one row per episode). `ZSTORETRACKID` is the episode ID. There are three transcript columns:
+  - `ZTRANSCRIPTIDENTIFIER`: the transcript currently in use. It always equals `ZFREETRANSCRIPTIDENTIFIER`.
+  - `ZFREETRANSCRIPTIDENTIFIER` / `ZENTITLEDTRANSCRIPTIDENTIFIER`: the free and subscriber (e.g. ad-free) versions. These can point to different files.
+  - `Z*TRANSCRIPTPROVIDER`: `apple` (auto-generated) or `provider` (supplied by the publisher).
+  - `Z*TRANSCRIPTSNIPPET`: a JSON preview of the opening lines (under about 1.2 KB), not the full text.
+- An identifier is a path relative to `~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Library/Cache/Assets/TTML`, e.g. `PodcastContent221/v4/8f/76/87/<asset-uuid>/transcript_<id>.ttml`. The app saves the file as `<identifier>-<id>.ttml`. The file only exists after you open "View Transcript" for that episode.
+- When Apple re-issues a transcript, the identifier in the database moves to a new `<asset-uuid>` path, but the old cached file stays where it was. Matching on the exact path can therefore miss files. `--show` falls back to matching the numeric `transcript_<id>` against the episode's identifiers and `ZSTORETRACKID`. Usually `<id>` equals `ZSTORETRACKID`, but not always.
+- TTML times can be plain seconds (`6.760`) or clock values (`1:01.840`).
+
 ## Set up for fetchTranscripts.py script
 
-For this script to work, you need to create a `config.json` file. You can modify [config.json.example](config.json.example) to fill in your information. The steps are taken from this [post](https://blog.alexbeals.com/posts/downloading-arbitrary-apple-podcast-episode-transcripts#alternative-script). Once you obtain the "x-request-timestamp" and "X-Apple-ActionSignature", put them in `config.json` as `timestamp` and `signature`. You can leave `bearer_token` as a placeholder: `fetchTranscripts.py` automatically fetches a new bearer token (valid for about 30 days) and saves it to `config.json` whenever the token is missing or expired. The signature reportedly never expires, so you normally only need to capture it once (see the demo above).
+`fetchTranscripts.py` needs a `config.json` file next to the script. Only downloading needs it; extracting transcripts the Podcasts app has already cached works without it.
+
+1. Copy [config.json.example](config.json.example) to `config.json`.
+2. Capture the `x-request-timestamp` and `X-Apple-ActionSignature` request headers from the Podcasts app, following this [post](https://blog.alexbeals.com/posts/downloading-arbitrary-apple-podcast-episode-transcripts#alternative-script). Put them in `config.json` as `timestamp` and `signature`.
+3. Leave `bearer_token` as the placeholder. Whenever the token is missing or about to expire, `fetchTranscripts.py` requests a new one (valid for about 30 days) with your timestamp and signature, and saves it to `config.json`.
+
+The signature reportedly never expires, so you normally capture it once (see the demo above). The values in `config.json.example` are only examples: Apple's token service rejects them with `401 Unauthorized`.
 
 If you need help to download raw TTML files or the converted transcripts for any show, I can help you with a small fee (contact me AT akin-00.dowered AT icloud.com).
+
+## Tests
+
+```bash
+python3 -m pytest test_fetchTranscripts.py test_extractTranscript.py
+```
+
+The tests run offline against a fake library and mocked token requests. The one test that downloads a real transcript from Apple runs only when `config.json` exists, and is skipped otherwise.
 
 ## Where does the input file come from?
 

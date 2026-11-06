@@ -5,7 +5,22 @@ import argparse
 import sqlite3
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from podcast_db import query_episode_metadata
+from podcast_db import (
+    DEFAULT_DB_PATH,
+    DEFAULT_TTML_DIR,
+    core_data_to_datetime,
+    find_cached_transcripts_for_show,
+    find_shows,
+    query_episode_metadata,
+)
+
+
+def parse_ttml_time(value):
+    """Parse a TTML clock value ("6.760", "1:01.840", "1:02:03.5") to seconds."""
+    seconds = 0.0
+    for part in value.split(':'):
+        seconds = seconds * 60 + float(part)
+    return seconds
 
 
 def format_timestamp(seconds):
@@ -99,7 +114,7 @@ def extract_transcript(ttml_content, output_path, include_timestamps=False):
 
                 if paragraph_text:
                     if include_timestamps and 'begin' in paragraph.attrib:
-                        timestamp = format_timestamp(float(paragraph.attrib['begin']))
+                        timestamp = format_timestamp(parse_ttml_time(paragraph.attrib['begin']))
                         transcript.append(f"[{timestamp}] {paragraph_text}")
                     else:
                         transcript.append(paragraph_text)
@@ -157,6 +172,73 @@ def find_ttml_files(directory, base_dir=None):
     return ttml_files
 
 
+def extract_show(args):
+    """Extract every locally cached transcript for one podcast (--show)."""
+    db = sqlite3.connect(f"file:{args.db_path}?mode=ro", uri=True)
+    try:
+        shows = find_shows(db, args.show)
+        if not shows:
+            print(f"No podcast matches '{args.show}'. Run listPodcasts.py to see IDs.")
+            sys.exit(1)
+        if len(shows) > 1:
+            print(f"'{args.show}' matches {len(shows)} podcasts; pass an ID instead:")
+            for cid, title in shows:
+                print(f"  {cid:<12} {title}")
+            sys.exit(1)
+
+        collection_id, podcast_title = shows[0]
+        episodes = find_cached_transcripts_for_show(db, collection_id, args.ttml_dir)
+    finally:
+        db.close()
+
+    cached = [e for e in episodes if e['ttml_path']]
+    remote_only = [e for e in episodes if e['has_transcript'] and not e['ttml_path']]
+    print(f"{podcast_title} ({collection_id}): {len(episodes)} episodes, "
+          f"{len(cached) + len(remote_only)} with transcripts, {len(cached)} cached locally")
+
+    if args.list:
+        # Default: cached episodes only. --verbose: also those not cached yet.
+        for e in episodes:
+            if not e['ttml_path'] and not (args.verbose and e['has_transcript']):
+                continue
+            dt = core_data_to_datetime(e['pub_date'])
+            status = 'cached' if e['ttml_path'] else 'not cached'
+            print(f"  {dt:%Y-%m-%d}  {e['episode_id']:<14} {status:<10}  {e['episode_title']}")
+            if e['ttml_path'] and args.verbose:
+                print(f"      {e['ttml_path']}")
+        return
+
+    output_dir = os.path.join(args.output_dir, sanitize_filename(podcast_title))
+    os.makedirs(output_dir, exist_ok=True)
+
+    success_count = skipped_count = fail_count = 0
+    for i, e in enumerate(cached, 1):
+        dt = core_data_to_datetime(e['pub_date'])
+        date_str = f"{dt:%Y-%m-%d} " if dt else ""
+        filename = sanitize_filename(f"{date_str}{e['episode_title']}") + ".txt"
+        output_path = os.path.join(output_dir, filename)
+
+        if args.skip_existing and os.path.exists(output_path):
+            if args.verbose:
+                print(f"[{i}/{len(cached)}] Skipping (already exists): {filename}")
+            skipped_count += 1
+            continue
+        try:
+            with open(e['ttml_path'], 'r', encoding='utf-8') as f:
+                extract_transcript(f.read(), output_path, args.timestamps)
+            success_count += 1
+        except Exception as error:
+            print(f"[{i}/{len(cached)}] Error processing {e['ttml_path']}: {error}")
+            fail_count += 1
+
+    print(f"\nDone: {success_count} extracted, {skipped_count} skipped, {fail_count} failed "
+          f"-> {output_dir}")
+    if remote_only:
+        print(f"{len(remote_only)} episodes have a transcript on Apple's servers but none cached. "
+              f"Open \"View Transcript\" in the Podcasts app, or run:\n"
+              f"  python3 fetchTranscripts.py {collection_id} -o \"ttmls/{sanitize_filename(podcast_title)}\"")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Extract transcripts from Apple Podcasts TTML files',
@@ -183,6 +265,13 @@ Examples:
 
   # Process a single file with timestamps
   python extractTranscript.py input.ttml output.txt --timestamps
+
+  # Extract all cached transcripts for one podcast (store collection ID or title)
+  python extractTranscript.py --show 1494989268
+  python extractTranscript.py --show "Think Fast" --timestamps
+
+  # Only list which episodes of a podcast have cached transcripts
+  python extractTranscript.py --show "Think Fast" --list
         '''
     )
 
@@ -201,11 +290,24 @@ Examples:
                         help='Skip files that have already been processed (batch mode only)')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='Print detailed processing information (batch mode only)')
+    parser.add_argument('-s', '--show',
+                        help='Extract cached transcripts for one podcast, by store collection ID '
+                             'or title substring. Output goes to <output-dir>/<podcast title>/')
+    parser.add_argument('--list', action='store_true',
+                        help='With --show: list episodes with cached transcripts without extracting '
+                             '(add -v to include episodes not cached yet)')
+    parser.add_argument('--db-path', default=DEFAULT_DB_PATH,
+                        help='Path to MTLibrary.sqlite')
+    parser.add_argument('--ttml-dir', default=DEFAULT_TTML_DIR,
+                        help='Path to the Podcasts TTML cache directory')
 
     args = parser.parse_args()
 
     # Determine mode based on arguments
-    if args.input_file and args.output_file:
+    if args.show:
+        extract_show(args)
+
+    elif args.input_file and args.output_file:
         # Single file mode
         try:
             with open(args.input_file, 'r', encoding='utf-8') as f:

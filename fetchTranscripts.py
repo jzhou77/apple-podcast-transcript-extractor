@@ -12,9 +12,12 @@ from datetime import datetime
 from podcast_db import query_all_episodes_for_show, query_show_info
 
 
-def load_config():
-    """Load configuration from config.json file."""
-    config_path = Path(__file__).parent / "config.json"
+DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.json"
+
+
+def load_config(config_path=DEFAULT_CONFIG_PATH):
+    """Load config.json, refreshing and saving the bearer token if it is missing or expired."""
+    config_path = Path(config_path)
     if not config_path.exists():
         print(f"Error: Configuration file not found at {config_path}")
         print("Please create config.json from config.json.example")
