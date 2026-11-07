@@ -91,6 +91,24 @@ The SQLite database holds only transcript metadata. The full transcript is a TTM
 - When Apple re-issues a transcript, the identifier in the database moves to a new `<asset-uuid>` path, but the old cached file stays where it was. Matching on the exact path can therefore miss files. `--show` falls back to matching the numeric `transcript_<id>` against the episode's identifiers and `ZSTORETRACKID`. Usually `<id>` equals `ZSTORETRACKID`, but not always.
 - TTML times can be plain seconds (`6.760`) or clock values (`1:01.840`).
 
+## How episodes get into the database
+
+These notes come from studying one Mac's library (macOS 15.8.1, Podcasts 1.1.0), not from Apple documentation.
+
+- **Episodes come from Apple's catalog, not the RSS feed.** Each `ZMTPODCAST` row holds a sync token in `ZNEXTSYNCTOKEN` (e.g. `us-v7_907577702790`). Almost every episode has `ZIMPORTSOURCE = 2`. A show's episode count in the database matches Apple's catalog count (the `trackCount` from `https://itunes.apple.com/lookup?id=<collection id>`), not the number of items in the feed.
+- **Subscriber-only episodes exist only in the catalog.** Episodes with `ZPRICETYPE` `PSUB` or `PLUS`, such as ad-free versions, never appear in the public feed. Free episodes are `STDQ`.
+- **About 2,000 free episodes per show.** For long-running shows the database keeps only the newest ~2,000 free episodes; subscriber-only episodes don't count toward the limit. For example, TED Talks Daily has 2,856 feed items but only the newest 2,000 are in the database. As new episodes arrive, the app deletes the oldest ones, about one per day for a daily show.
+- **The back catalog arrives in bursts.** When the app fills in a show's history, it inserts hundreds of episodes in a few seconds, in batches of up to ~300 that aren't in date order. One such burst refreshed every show in the library at once, including shows the user doesn't follow. Older episodes can also appear months later, e.g. subscriber-only episodes added well after they were published.
+- **New episodes** arrive one at a time, usually within a day of release.
+- **`ZBACKCATALOG = 1`** marks episodes that came in through a back-catalog fill rather than as new releases. For a followed show, the cutoff is roughly the date it was added (`ZMTPODCAST.ZADDEDDATE`). For a show that isn't followed, every episode is marked, even new ones.
+- **`ZIMPORTDATE`** is when the row was inserted. It is sometimes `0`.
+- **Change history:** Core Data's change-tracking tables (`ATRANSACTION`, `ACHANGE`, `ATRANSACTIONSTRING`) record each insert, update and delete, with the context that wrote it: `import context` for catalog imports. Deleted episodes keep the podcast UUID and store track ID in `ZTOMBSTONE0`/`ZTOMBSTONE1`. The tables only keep about two weeks of history.
+
+What this means here:
+- **Old episodes can disappear.** For shows with more than ~2,000 free episodes, the oldest are not in the database, so `listPodcasts.py` and `fetchTranscripts.py <show>` can't see them.
+- **A cached transcript can lose its title.** If the episode later drops out of the database, the TTML file stays on disk but no longer matches an episode, and batch mode falls back to an ID-based filename.
+- **Downloads include subscriber-only episodes.** `fetchTranscripts.py <show>` covers them because they come from the catalog.
+
 ## Set up for fetchTranscripts.py script
 
 `fetchTranscripts.py` needs a `config.json` file next to the script. Only downloading needs it; extracting transcripts the Podcasts app has already cached works without it.
