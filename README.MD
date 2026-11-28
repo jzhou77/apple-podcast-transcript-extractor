@@ -77,6 +77,76 @@ python3 extractTranscript.py --show 1494989268 --timestamps    # -> transcripts/
 
 At the end it reports how many episodes have a transcript on Apple's servers but not on disk, and prints the `fetchTranscripts.py` command that downloads them.
 
+## Ads and coupons
+
+`extractAds.py` finds the ads in transcripts and stores them in `ads.sqlite`. You can then search sponsors' URLs, promo codes and offers, or extract transcripts without the ads (for example before summarizing them). Everything runs locally with rules; no API calls.
+
+```bash
+python3 extractAds.py scan                       # every cached transcript (or: --show "Pivot")
+python3 extractAds.py scan -i "ttmls/The BugBash Podcast" --show 1828967504   # files from fetchTranscripts.py
+python3 extractAds.py coupons --business framer  # search by business or URL; --show, --csv
+python3 extractAds.py ads Pivot                  # every ad found in a show's episodes
+python3 extractAds.py ad 42                      # one ad and every episode it ran in
+
+python3 extractTranscript.py --show Pivot --no-ads              # ad-free transcripts
+python3 extractTranscript.py --show Pivot --no-ads --mark-ads   # leave "[Ad: Framer]" where each ad was
+```
+
+Example:
+```
+$ python3 extractAds.py coupons --business unchained
+Unchained  |  code: Preston10  |  unchained.com/preston  |  seen 1x, 2026-01-01 to 2026-01-01
+    offer: Use code Preston10 at checkout to get 10% off your first year.
+    shows: The Investor's Podcast (We Study Billionaires)  - The Investor’s Podcast Network
+```
+
+Scans are incremental: transcripts that haven't changed since the last scan are skipped (`--rescan` forces them). `--no-ads` uses the ads stored by `scan` when the episode has been scanned. Otherwise it detects ads in that one episode, with fewer signals, since nothing can be compared across episodes.
+
+### How ads are found
+
+The detector works on the TTML sentences, which carry start/end times, a speaker label, and links on words Apple recognized as URLs.
+
+- **Cue phrases** start an ad:
+  - Sponsor openers at the start of a sentence: "Support for the show comes from X", "This episode is brought to you by X", "…acknowledge our sponsor, X". The same words mid-sentence ("a troll farm sponsored by…") don't count.
+  - A URL together with an offer or call to action: "Use code WSB", "30% off", "free trial", "terms apply", "learn more at…".
+  - Promo codes need an explicit phrase: "use / with / enter code X", "promo code X", or "code X at checkout". A bare "code X" is just as often talk about software ("founding engineer at Code Academy").
+- **Boundaries.** An ad extends back to where its pitch starts and forward until one of these:
+  - a break line ("we'll be right back" before, "back to the show" after),
+  - the next sponsor opener,
+  - the next speaker turn once the URL has been read,
+  - a "That's x.com" restatement (only short legal lines like "Terms apply." may follow),
+  - text known from a different business's ad, once this ad's URL has been read (several ads read in one turn),
+  - a sign-off ("Thanks for watching") when reaching back,
+  - a 150-second cap.
+
+  Inserted ads are usually their own short speaker turn.
+- **Ad breaks.** Short turns by an announcer (a speaker who never holds a long turn) are counted as brand spots when they sit between other ads, e.g. "AWS AI is how." or Canva's "What will you Canva today?". When only one side of the run touches an ad, the turn must also repeat in other episodes or contain an ad cue.
+- **Across episodes.** A scan runs twice. The second pass knows the ads the first pass found (only those with a URL or code), so the same ad is caught in full where it lacks an opener or URL. Text that repeats across episodes without any ad cue (intros, outros, recurring questions) is not treated as an ad.
+- **Kinds:**
+  - `sponsor`: a paid ad.
+  - `promo`: a promo for another podcast ("…wherever you get your podcasts").
+  - `self`: the show promoting its own site (the URL's domain matches the show's name, like fastersmarter.io for Think Fast Talk Smart).
+
+  `--no-ads` removes all three. Only `sponsor` ads appear in `coupons`.
+- **Grouping.** Ads for the same business whose text mostly overlaps are stored as one ad creative, even when the wording changes slightly ("30% off" vs "30 percent off").
+
+### Database tables (`ads.sqlite`)
+
+| Table / view | One row per |
+|---|---|
+| `episodes` | Scanned TTML file: show, episode, publish date, transcript length, seconds of ads. |
+| `ads` | Ad creative: business, domain, kind, canonical text. |
+| `occurrences` | Ad in an episode: start/end time, text, URL, promo code, offer. |
+| `coupons` (view) | Business + URL + code, with the latest offer, the shows it ran on, first/last seen, and times seen. |
+
+### Limits
+
+- **Ads with no URL, code or sponsor phrase are missed** if the host reads them in their own words in the middle of a long turn.
+- **Ad boundaries can be off by a sentence.**
+- **Business names come from the opener or the URL's domain.** Brand spots without either get a best guess from their capitalized words, which can be wrong.
+- **Spoken URLs and codes come from Apple's transcription.** It sometimes splits a name ("simply safe.com"), and codes spelled out letter by letter aren't recovered.
+- **Offers rarely state an expiry date,** so `last_seen` is the best hint of whether a code still works.
+
 ## How the Podcasts app stores transcripts
 
 The SQLite database holds only transcript metadata. The full transcript is a TTML file in the cache.
@@ -124,10 +194,10 @@ If you need help to download raw TTML files or the converted transcripts for any
 ## Tests
 
 ```bash
-python3 -m pytest test_fetchTranscripts.py test_extractTranscript.py
+python3 -m pytest
 ```
 
-The tests run offline against a fake library and mocked token requests. The one test that downloads a real transcript from Apple runs only when `config.json` exists, and is skipped otherwise.
+The tests run offline against a fake library, small generated transcripts, and mocked token requests. The one test that downloads a real transcript from Apple runs only when `config.json` exists, and is skipped otherwise.
 
 ## Where does the input file come from?
 

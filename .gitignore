@@ -18,3 +18,8 @@ config.json
 .vscode/
 *.swp
 *.swo
+# Ads database written by extractAds.py
+ads.sqlite
+
+# Python bytecode
+__pycache__/

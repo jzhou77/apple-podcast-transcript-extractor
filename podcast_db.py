@@ -280,6 +280,77 @@ def find_cached_transcripts_for_show(db, store_collection_id, ttml_dir=DEFAULT_T
     return episodes
 
 
+def episode_for_cached_ttml(db, identifier):
+    """
+    Look up the episode and show a cached TTML file belongs to.
+
+    Args:
+        db: SQLite connection to MTLibrary.sqlite
+        identifier: path of the file relative to the TTML cache directory,
+            without the "-<id>.ttml" suffix (see index_cached_ttml_files)
+
+    Returns:
+        Dict with episode_id, episode_title, pub_date, duration,
+        store_collection_id and podcast_title, or None if no episode matches.
+    """
+    select = """
+        SELECT e.ZSTORETRACKID, e.ZTITLE, e.ZPUBDATE, e.ZDURATION,
+               p.ZSTORECOLLECTIONID, p.ZTITLE
+        FROM ZMTEPISODE e JOIN ZMTPODCAST p ON e.ZPODCAST = p.Z_PK
+    """
+    where = " OR ".join(f"e.{c} = ?" for c in TRANSCRIPT_ID_COLUMNS)
+    row = db.execute(f"{select} WHERE {where}", (identifier,) * len(TRANSCRIPT_ID_COLUMNS)).fetchone()
+    if row is None:
+        match = _TRANSCRIPT_NUM_RE.search(identifier)
+        if match:
+            num = match.group(1)
+            like = " OR ".join(f"e.{c} LIKE ?" for c in TRANSCRIPT_ID_COLUMNS)
+            row = db.execute(
+                f"{select} WHERE e.ZSTORETRACKID = ? OR {like}",
+                (int(num),) + (f"%transcript_{num}.ttml",) * len(TRANSCRIPT_ID_COLUMNS),
+            ).fetchone()
+    if row is None:
+        return None
+    return {
+        "episode_id": row[0],
+        "episode_title": row[1],
+        "pub_date": row[2],
+        "duration": row[3],
+        "store_collection_id": row[4],
+        "podcast_title": row[5],
+    }
+
+
+def downloaded_ttml_name(pub_date, episode_title):
+    """The file name fetchTranscripts.py gives an episode's TTML download."""
+    date_str = core_data_to_datetime(pub_date).strftime("%Y-%m-%d") if pub_date else ""
+    name = f"{date_str} {episode_title}.ttml"
+    name = re.sub(r'[<>:"/\\|?*]', "-", name)
+    name = re.sub(r"\s+", " ", name).strip()
+    return name[:200]
+
+
+def match_downloaded_ttml_files(db, store_collection_id, directory):
+    """
+    Match TTML files downloaded by fetchTranscripts.py ("<date> <title>.ttml")
+    to the show's episodes.
+
+    Returns:
+        List of (path, episode dict) for files that match an episode, where the
+        episode dict comes from query_all_episodes_for_show. Files that match no
+        episode are returned with episode None.
+    """
+    by_name = {
+        downloaded_ttml_name(ep["pub_date"], ep["episode_title"] or ""): ep
+        for ep in query_all_episodes_for_show(db, store_collection_id)
+    }
+    matches = []
+    for name in sorted(os.listdir(directory)):
+        if name.endswith(".ttml"):
+            matches.append((os.path.join(directory, name), by_name.get(name)))
+    return matches
+
+
 if __name__ == "__main__":
     # Example usage
     home_dir = os.path.expanduser("~")

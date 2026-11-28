@@ -13,14 +13,9 @@ from podcast_db import (
     find_shows,
     query_episode_metadata,
 )
+from ttml_sentences import parse_sentences, parse_ttml_time
 
-
-def parse_ttml_time(value):
-    """Parse a TTML clock value ("6.760", "1:01.840", "1:02:03.5") to seconds."""
-    seconds = 0.0
-    for part in value.split(':'):
-        seconds = seconds * 60 + float(part)
-    return seconds
+DEFAULT_ADS_DB = "ads.sqlite"
 
 
 def format_timestamp(seconds):
@@ -67,7 +62,84 @@ def extract_text_from_spans(element):
     return text
 
 
-def extract_transcript(ttml_content, output_path, include_timestamps=False):
+def ad_ranges_for(ttml_path, ttml_content, show_title=None, ads_db_path=DEFAULT_ADS_DB):
+    """
+    Time ranges of the ads in one transcript, as [(begin, end, business, kind)].
+
+    Uses the ranges stored by `extractAds.py scan` when this file has been
+    scanned. Otherwise detects ads in this transcript alone, which relies on
+    cue phrases only (plus ads already in the database, if there is one).
+    """
+    import ads_db
+    from ad_detect import detect_ads
+
+    db = ads_db.connect(ads_db_path) if os.path.exists(ads_db_path) else None
+    try:
+        if db is not None:
+            stored = ads_db.ad_ranges_for_episode(db, os.path.abspath(ttml_path))
+            if stored is not None:
+                return stored
+        known = ads_db.load_known_ads(db) if db is not None else None
+        blocks = detect_ads(parse_sentences(ttml_content), show_title, known=known)
+        return [(b.begin, b.end_time, b.business, b.kind) for b in blocks]
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _in_ranges(sentence, ranges):
+    mid = (sentence.begin + sentence.end) / 2
+    for r in ranges:
+        if r[0] - 0.05 <= mid <= r[1] + 0.05:
+            return r
+    return None
+
+
+def extract_transcript_without_ads(ttml_content, ad_ranges, include_timestamps=False, mark_ads=False):
+    """Transcript text with sentences inside ad_ranges removed.
+
+    Paragraph layout matches extract_transcript. With mark_ads, each removed ad
+    leaves a "[Ad: <business>]" line in its place.
+    """
+    paragraphs = []
+    current, current_para, current_begin = [], None, None
+    last_marked = None
+
+    def flush():
+        if current:
+            text = " ".join(current)
+            if include_timestamps and current_begin is not None:
+                text = f"[{format_timestamp(current_begin)}] {text}"
+            paragraphs.append(text)
+
+    for s in parse_sentences(ttml_content):
+        ad = _in_ranges(s, ad_ranges)
+        if ad is not None:
+            flush()
+            current, current_begin = [], None
+            current_para = s.paragraph
+            if mark_ads and ad is not last_marked:
+                label = ad[2] or ("podcast promo" if ad[3] == "promo" else "unknown")
+                paragraphs.append(f"[Ad: {label}]")
+            last_marked = ad
+            continue
+        if s.paragraph != current_para:
+            flush()
+            current, current_para, current_begin = [], s.paragraph, None
+        if current_begin is None:
+            current_begin = s.begin
+        current.append(s.text)
+    flush()
+    return "\n\n".join(paragraphs)
+
+
+def extract_transcript(ttml_content, output_path, include_timestamps=False,
+                       ad_ranges=None, mark_ads=False):
+    if ad_ranges is not None:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            f.write(extract_transcript_without_ads(ttml_content, ad_ranges, include_timestamps, mark_ads))
+        print(f"Transcript saved to {output_path}")
+        return
     try:
         # Parse XML
         root = ET.fromstring(ttml_content)
@@ -172,6 +244,13 @@ def find_ttml_files(directory, base_dir=None):
     return ttml_files
 
 
+def ads_for(args, ttml_path, ttml_content, show_title=None):
+    """Ad ranges to leave out when --no-ads is set, else None."""
+    if not args.no_ads:
+        return None
+    return ad_ranges_for(ttml_path, ttml_content, show_title, args.ads_db)
+
+
 def extract_show(args):
     """Extract every locally cached transcript for one podcast (--show)."""
     db = sqlite3.connect(f"file:{args.db_path}?mode=ro", uri=True)
@@ -225,7 +304,9 @@ def extract_show(args):
             continue
         try:
             with open(e['ttml_path'], 'r', encoding='utf-8') as f:
-                extract_transcript(f.read(), output_path, args.timestamps)
+                data = f.read()
+            extract_transcript(data, output_path, args.timestamps,
+                               ads_for(args, e['ttml_path'], data, podcast_title), args.mark_ads)
             success_count += 1
         except Exception as error:
             print(f"[{i}/{len(cached)}] Error processing {e['ttml_path']}: {error}")
@@ -300,6 +381,13 @@ Examples:
                         help='Path to MTLibrary.sqlite')
     parser.add_argument('--ttml-dir', default=DEFAULT_TTML_DIR,
                         help='Path to the Podcasts TTML cache directory')
+    parser.add_argument('--no-ads', action='store_true',
+                        help='Leave out ads. Uses ads found by "extractAds.py scan" when the episode '
+                             'was scanned, otherwise detects them in the episode alone')
+    parser.add_argument('--mark-ads', action='store_true',
+                        help='With --no-ads: put an "[Ad: <business>]" line where each ad was')
+    parser.add_argument('--ads-db', default=DEFAULT_ADS_DB,
+                        help='Ads database written by extractAds.py (default: ./ads.sqlite)')
 
     args = parser.parse_args()
 
@@ -312,7 +400,8 @@ Examples:
         try:
             with open(args.input_file, 'r', encoding='utf-8') as f:
                 data = f.read()
-            extract_transcript(data, args.output_file, args.timestamps)
+            extract_transcript(data, args.output_file, args.timestamps,
+                               ads_for(args, args.input_file, data), args.mark_ads)
         except Exception as e:
             print(f"Error: {e}")
             sys.exit(1)
@@ -371,7 +460,8 @@ Examples:
                 with open(file_info['path'], 'r', encoding='utf-8') as f:
                     data = f.read()
 
-                extract_transcript(data, output_path, args.timestamps)
+                extract_transcript(data, output_path, args.timestamps,
+                                   ads_for(args, file_info['path'], data), args.mark_ads)
                 success_count += 1
 
                 if not args.verbose:
@@ -458,7 +548,9 @@ Examples:
                 with open(file_info['path'], 'r', encoding='utf-8') as f:
                     data = f.read()
 
-                extract_transcript(data, output_path, args.timestamps)
+                show_title = metadata['podcast_title'] if metadata else None
+                extract_transcript(data, output_path, args.timestamps,
+                                   ads_for(args, file_info['path'], data, show_title), args.mark_ads)
 
             except Exception as error:
                 print(f"Error processing {file_info['transcript_identifier']}: {error}")
@@ -473,7 +565,8 @@ Examples:
                 try:
                     with open(file_info['path'], 'r', encoding='utf-8') as f:
                         data = f.read()
-                    extract_transcript(data, output_path, args.timestamps)
+                    extract_transcript(data, output_path, args.timestamps,
+                                       ads_for(args, file_info['path'], data), args.mark_ads)
                 except Exception as fallback_error:
                     print(f"Failed to process {file_info['path']}: {fallback_error}")
 
