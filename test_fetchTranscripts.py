@@ -7,6 +7,8 @@ import time
 import unittest
 from unittest import mock
 
+import requests
+
 import fetchTranscripts
 from fetchTranscripts import DEFAULT_CONFIG_PATH, fetch_transcript, load_config, token_expired
 
@@ -46,9 +48,25 @@ class TestLoadConfig(unittest.TestCase):
         with open(self.path, "w") as f:
             json.dump(config, f)
 
-    def test_missing_config_exits(self):
-        with self.assertRaises(SystemExit):
-            load_config(self.path + ".does-not-exist")
+    def test_missing_config_signs_locally_and_saves_token(self):
+        os.remove(self.path)
+        token = make_jwt(time.time() + 30 * 86400)
+        signed = {"timestamp": "now", "signature": "local"}
+        with mock.patch.object(fetchTranscripts, "sign_request", return_value=signed), \
+             mock.patch.object(fetchTranscripts, "get_bearer_token", return_value=token) as get_token:
+            self.assertEqual(load_config(self.path)["bearer_token"], token)
+        get_token.assert_called_once_with(signed)
+        with open(self.path) as f:
+            self.assertEqual(json.load(f), {"bearer_token": token})
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+    def test_rejected_captured_signature_falls_back_to_local(self):
+        self.write({"timestamp": "t", "signature": "bad"})
+        token = make_jwt(time.time() + 30 * 86400)
+        with mock.patch.object(fetchTranscripts, "sign_request", return_value={"signature": "local"}), \
+             mock.patch.object(fetchTranscripts, "get_bearer_token",
+                               side_effect=[requests.HTTPError("401"), token]):
+            self.assertEqual(load_config(self.path)["bearer_token"], token)
 
     def test_valid_token_is_kept(self):
         token = make_jwt(time.time() + 86400)
@@ -65,15 +83,20 @@ class TestLoadConfig(unittest.TestCase):
         with open(self.path) as f:
             self.assertEqual(json.load(f)["bearer_token"], new_token)
 
-    def test_expired_token_without_signature_exits(self):
-        self.write({"bearer_token": make_jwt(time.time() - 60)})
-        with self.assertRaises(SystemExit):
+    def test_exits_and_keeps_config_when_signing_fails(self):
+        config = {"bearer_token": make_jwt(time.time() - 60)}
+        self.write(config)
+        with mock.patch.object(fetchTranscripts, "sign_request",
+                               side_effect=fetchTranscripts.SigningError("no API")), \
+             self.assertRaises(SystemExit):
             load_config(self.path)
+        with open(self.path) as f:
+            self.assertEqual(json.load(f), config)
 
 
 @unittest.skipUnless(
     DEFAULT_CONFIG_PATH.exists(),
-    "needs config.json with a captured timestamp/signature",
+    "needs the config.json that fetchTranscripts.py creates",
 )
 class TestFetchTranscriptNetwork(unittest.TestCase):
     """Downloads a real transcript from Apple's API."""

@@ -77,6 +77,17 @@ python3 extractTranscript.py --show 1494989268 --timestamps    # -> transcripts/
 
 At the end it reports how many episodes have a transcript on Apple's servers but not on disk, and prints the `fetchTranscripts.py` command that downloads them.
 
+### Refresh the library
+
+`refreshPodcasts.py` makes the Podcasts app check your followed shows now, waits until the database is up to date, and lists the new episodes:
+
+```bash
+python3 refreshPodcasts.py
+python3 refreshPodcasts.py && python3 fetchTranscripts.py 1494989268 -o "ttmls/Think Fast"
+```
+
+It brings Podcasts to the front for about a second, then returns to the app you were using. If every followed show was already checked in the last 15 minutes (`--max-age`), it does nothing and exits with 0. It exits with 1 if any followed show could not be refreshed, so `&&` is safe. Refreshing adds episodes to the database but does not download transcripts; `fetchTranscripts.py` does that.
+
 ## Ads and coupons
 
 `extractAds.py` finds the ads in transcripts and stores them in `ads.sqlite`. You can then search sponsors' URLs, promo codes and offers, or extract transcripts without the ads (for example before summarizing them). Everything runs locally with rules; no API calls.
@@ -179,15 +190,30 @@ What this means here:
 - **A cached transcript can lose its title.** If the episode later drops out of the database, the TTML file stays on disk but no longer matches an episode, and batch mode falls back to an ID-based filename.
 - **Downloads include subscriber-only episodes.** `fetchTranscripts.py <show>` covers them because they come from the catalog.
 
+### When the app refreshes
+
+From the app's logs (`log show --predicate 'subsystem == "com.apple.podcasts" AND category == "FeedUpdate"'`) and testing:
+
+- **When it comes to the foreground**, it checks the followed shows. Checking 29 shows took 2 to 9 seconds. This is what `refreshPodcasts.py` triggers. Two limits apply: it ignores the event within 300 seconds of the last one it acted on (`defaults read com.apple.podcasts kMTAllPodcastsLastUpdatedDate`), and it skips each show it checked recently (in testing, skipped after 10 minutes and checked after 15). The timestamp moves even when every show was skipped, so use `ZUPDATEDDATE` to tell whether a show was really checked.
+- **In the background**, it schedules a system task (`com.apple.podcasts.feed-update`) for no sooner than about 3 hours after it leaves the foreground. macOS decides when it runs, and won't run it while Podcasts counts as a foreground app. An open window can keep it in the foreground even when you are using another app; hiding Podcasts (Cmd-H) puts it in the background.
+- **Between those**, new episodes were also imported while the app sat open overnight, minutes to about 3 hours after release. The app has code for push-triggered updates, but the logs didn't confirm that this was the cause.
+- `open -g`, and unhiding the app without activating it, do **not** trigger a refresh. The app has no AppleScript or Shortcuts actions.
+- `ZMTPODCAST.ZUPDATEDDATE` is when a show was last checked, whether or not anything was new. `ZFEEDCHANGEDDATE` follows the newest episode.
+
+Don't write to `MTLibrary.sqlite` yourself: it is a live Core Data store that syncs with iCloud.
+
 ## Set up for fetchTranscripts.py script
 
-`fetchTranscripts.py` needs a `config.json` file next to the script. Only downloading needs it; extracting transcripts the Podcasts app has already cached works without it.
+No setup is normally needed beyond Python's `requests` and Apple's command line tools (`xcode-select --install`).
+
+Apple only serves transcripts to requests with a bearer token, and only issues tokens for signed requests. When it has no valid token, `fetchTranscripts.py` compiles and runs [signRequest.m](signRequest.m), which asks macOS's own private `AppleMediaServices` framework for a signature. It saves the token (valid for 30 days) to `config.json`, which git ignores, and renews it when it expires. Treat that file as a credential.
+
+This relies on a private API, tested on macOS 15.8.3 only; an update may break it. If it fails, supply a captured signature instead:
 
 1. Copy [config.json.example](config.json.example) to `config.json`.
 2. Capture the `x-request-timestamp` and `X-Apple-ActionSignature` request headers from the Podcasts app, following this [post](https://blog.alexbeals.com/posts/downloading-arbitrary-apple-podcast-episode-transcripts#alternative-script). Put them in `config.json` as `timestamp` and `signature`.
-3. Leave `bearer_token` as the placeholder. Whenever the token is missing or about to expire, `fetchTranscripts.py` requests a new one (valid for about 30 days) with your timestamp and signature, and saves it to `config.json`.
 
-The signature reportedly never expires, so you normally capture it once (see the demo above). The values in `config.json.example` are only examples: Apple's token service rejects them with `401 Unauthorized`.
+A captured signature is tried first and reportedly never expires. The values in `config.json.example` are only examples: Apple's token service rejects them with `401 Unauthorized`.
 
 If you need help to download raw TTML files or the converted transcripts for any show, I can help you with a small fee (contact me AT akin-00.dowered AT icloud.com).
 

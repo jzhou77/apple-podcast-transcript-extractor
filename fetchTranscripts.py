@@ -7,35 +7,74 @@ import sqlite3
 import re
 import time
 import base64
+import subprocess
+import tempfile
 from pathlib import Path
 from datetime import datetime
 from podcast_db import query_all_episodes_for_show, query_show_info
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.json"
+SIGNER_SOURCE = Path(__file__).parent / "signRequest.m"
 
 
 def load_config(config_path=DEFAULT_CONFIG_PATH):
-    """Load config.json, refreshing and saving the bearer token if it is missing or expired."""
+    """Return the config with a valid bearer token, fetching and saving a new one if needed."""
     config_path = Path(config_path)
-    if not config_path.exists():
-        print(f"Error: Configuration file not found at {config_path}")
-        print("Please create config.json from config.json.example")
-        sys.exit(1)
-
-    with open(config_path, "r") as f:
-        config = json.load(f)
+    config = {}
+    if config_path.exists():
+        with open(config_path, "r") as f:
+            config = json.load(f)
 
     if token_expired(config.get("bearer_token")):
-        if not (config.get("timestamp") and config.get("signature")):
-            print("Error: bearer_token missing/expired and no timestamp/signature in config.json")
-            sys.exit(1)
         print("Bearer token missing or expired; fetching a new one...")
-        config["bearer_token"] = get_bearer_token(config)
-        with open(config_path, "w") as f:
+        config["bearer_token"] = new_bearer_token(config)
+        # The token is a credential: create the file readable by the owner only.
+        fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(config, f, indent=2)
 
     return config
+
+
+def new_bearer_token(config):
+    """Request a token with the captured signature in config, if any, else one made by this Mac."""
+    if config.get("timestamp") and config.get("signature"):
+        try:
+            return get_bearer_token(config)
+        except requests.HTTPError as e:
+            print(f"Captured signature in config.json rejected ({e}); signing on this Mac instead.")
+    try:
+        return get_bearer_token(sign_request())
+    except (SigningError, requests.RequestException) as e:
+        print(f"Error: could not get a bearer token: {e}")
+        print("As a fallback, capture a timestamp and signature for config.json (see README).")
+        sys.exit(1)
+
+
+class SigningError(Exception):
+    pass
+
+
+def sign_request():
+    """Compile and run signRequest.m; returns {"timestamp": ..., "signature": ...}."""
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = os.path.join(tmp, "signRequest")
+        try:
+            subprocess.run(
+                ["clang", "-fobjc-arc", "-framework", "Foundation", str(SIGNER_SOURCE), "-o", binary],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+            result = subprocess.run(
+                [binary], check=True, capture_output=True, text=True, timeout=60,
+            )
+            return json.loads(result.stdout)
+        except FileNotFoundError:
+            raise SigningError("clang not found; install it with: xcode-select --install")
+        except subprocess.CalledProcessError as e:
+            raise SigningError(e.stderr.strip() or str(e))
+        except (subprocess.TimeoutExpired, ValueError) as e:
+            raise SigningError(str(e))
 
 
 def token_expired(token, margin=300):
