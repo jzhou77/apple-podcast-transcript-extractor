@@ -3,8 +3,11 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest import mock
 
-from extractTranscript import extract_transcript, parse_ttml_time
+from extractTranscript import extract_transcript, main, parse_ttml_time
 from podcast_db import find_cached_transcripts_for_show, find_shows
 
 TTML = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:podcasts="http://podcasts.apple.com/transcript-ttml-internal">
@@ -31,6 +34,40 @@ class TestExtractTranscript(unittest.TestCase):
                     f.read(),
                     "[00:00:06] Hello there.\n\n[00:01:01] Second paragraph.",
                 )
+
+
+class TestSkipExisting(unittest.TestCase):
+    """-i mode: one episode already converted, one new."""
+
+    def run_main(self, *flags):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "in"), os.path.join(tmp, "out")
+            os.makedirs(src)
+            os.makedirs(out)
+            for name in ("old", "new"):
+                with open(os.path.join(src, f"{name}.ttml"), "w") as f:
+                    f.write(TTML)
+            with open(os.path.join(out, "old.txt"), "w") as f:
+                f.write("already converted")
+            argv = ["extractTranscript.py", "-i", src, "-o", out, *flags]
+            with mock.patch("sys.argv", argv), redirect_stdout(StringIO()):
+                main()
+            result = {}
+            for name in ("old", "new"):
+                with open(os.path.join(out, f"{name}.txt")) as f:
+                    result[name] = f.read()
+            return result
+
+    def test_skips_existing_by_default(self):
+        for flags in ((), ("--skip-existing",)):
+            result = self.run_main(*flags)
+            self.assertEqual(result["old"], "already converted")
+            self.assertIn("Hello there.", result["new"])
+
+    def test_no_skip_existing_converts_again(self):
+        result = self.run_main("--no-skip-existing")
+        self.assertIn("Hello there.", result["old"])
+        self.assertIn("Hello there.", result["new"])
 
 
 class TestShowLookup(unittest.TestCase):

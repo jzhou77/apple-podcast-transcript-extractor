@@ -341,6 +341,9 @@ Examples:
   # Process TTML files with timestamps and verbose output
   python extractTranscript.py -i ./ttml_files -o ./transcripts --timestamps --verbose
 
+  # Convert everything again, overwriting existing output files
+  python extractTranscript.py -i ./ttml_files -o ./transcripts --no-skip-existing
+
   # Process a single TTML file
   python extractTranscript.py input.ttml output.txt
 
@@ -367,8 +370,10 @@ Examples:
                         help='Output directory for batch mode (default: ./transcripts)')
     parser.add_argument('-i', '--input-dir',
                         help='Input directory containing TTML files to process')
-    parser.add_argument('--skip-existing', action='store_true', default=True,
-                        help='Skip files that have already been processed (batch mode only)')
+    parser.add_argument('--skip-existing', action=argparse.BooleanOptionalAction, default=True,
+                        help='Skip transcripts whose output file already exists (on by default). Use '
+                             '--no-skip-existing to convert them again, e.g. after changing '
+                             '--timestamps or --no-ads. Single file mode always overwrites')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='Print detailed processing information (batch mode only)')
     parser.add_argument('-s', '--show',

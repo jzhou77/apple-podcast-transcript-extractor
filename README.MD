@@ -52,6 +52,16 @@ The Intelligence from The Economist - All the president’s money men- the Trump
 The Intelligence from The Economist - Billions of voices heard- a year of elections.txt
 ```
 
+### Skipping converted files
+
+`extractTranscript.py` skips any transcript whose `.txt` file already exists, so you can rerun it after downloading new episodes. Only the file name is checked. To convert everything again, for example after adding `--timestamps` or `--no-ads`, use `--no-skip-existing`:
+
+```bash
+python3 extractTranscript.py -i "ttmls/The BugBash Podcast" -o "transcripts/The BugBash Podcast" --timestamps --no-skip-existing
+```
+
+Single file mode always overwrites the output file.
+
 ### Timestamps Option
 Add `--timestamps` to include timestamps for each paragraph in the format `[HH:MM:SS]`.
 
