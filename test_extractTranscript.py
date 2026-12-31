@@ -8,7 +8,7 @@ from io import StringIO
 from unittest import mock
 
 from extractTranscript import extract_transcript, main, parse_ttml_time
-from podcast_db import find_cached_transcripts_for_show, find_shows
+from podcast_db import downloaded_ttml_name, find_cached_transcripts_for_show, find_shows
 
 TTML = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:podcasts="http://podcasts.apple.com/transcript-ttml-internal">
 <body><div>
@@ -34,6 +34,17 @@ class TestExtractTranscript(unittest.TestCase):
                     f.read(),
                     "[00:00:06] Hello there.\n\n[00:01:01] Second paragraph.",
                 )
+
+
+class TestDownloadedTtmlName(unittest.TestCase):
+    def test_short_title(self):
+        self.assertEqual(downloaded_ttml_name(86400 * 10, "Who/What: a test?"),
+                         "2001-01-10 Who-What- a test-.ttml")
+
+    def test_long_title_keeps_extension(self):
+        name = downloaded_ttml_name(86400 * 10, "x" * 300)
+        self.assertEqual(len(name), 200)
+        self.assertTrue(name.endswith("x.ttml"))
 
 
 class TestSkipExisting(unittest.TestCase):

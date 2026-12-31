@@ -4,14 +4,12 @@ import sys
 import os
 import argparse
 import sqlite3
-import re
 import time
 import base64
 import subprocess
 import tempfile
 from pathlib import Path
-from datetime import datetime
-from podcast_db import query_all_episodes_for_show, query_show_info
+from podcast_db import downloaded_ttml_name, query_all_episodes_for_show, query_show_info
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.json"
@@ -100,15 +98,6 @@ def get_bearer_token(config):
     )
     resp.raise_for_status()
     return resp.json()["token"]
-
-
-def sanitize_filename(filename):
-    """Replace invalid filesystem characters and limit length."""
-    filename = re.sub(r'[<>:"/\\|?*]', "-", filename)
-    filename = re.sub(r"\s+", " ", filename)
-    filename = filename.strip()
-    return filename[:200]  # Limit length to avoid filesystem issues
-
 
 
 def fetch_transcript(bearer_token, podcast_id, output_file=None, verbose=True):
@@ -217,13 +206,8 @@ def download_show_transcripts(store_collection_id, output_dir, db_path):
         episode_title = episode["episode_title"]
         pub_date = episode["pub_date"]
 
-        # Convert Apple's Core Data timestamp to Unix timestamp
-        # Apple uses 2001-01-01 as epoch, Unix uses 1970-01-01
-        unix_timestamp = pub_date + 978307200
-        date_str = datetime.fromtimestamp(unix_timestamp).strftime("%Y-%m-%d")
-
         # Create filename: date + title.ttml
-        filename = sanitize_filename(f"{date_str} {episode_title}.ttml")
+        filename = downloaded_ttml_name(pub_date, episode_title)
         output_file = os.path.join(output_dir, filename)
 
         # Skip if file already exists

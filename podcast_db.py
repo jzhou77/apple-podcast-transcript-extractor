@@ -324,10 +324,13 @@ def episode_for_cached_ttml(db, identifier):
 def downloaded_ttml_name(pub_date, episode_title):
     """The file name fetchTranscripts.py gives an episode's TTML download."""
     date_str = core_data_to_datetime(pub_date).strftime("%Y-%m-%d") if pub_date else ""
-    name = f"{date_str} {episode_title}.ttml"
+    ext = ".ttml"
+    name = f"{date_str} {episode_title}"
     name = re.sub(r'[<>:"/\\|?*]', "-", name)
-    name = re.sub(r"\s+", " ", name).strip()
-    return name[:200]
+    # A space before the extension is kept, so names match earlier downloads.
+    name = re.sub(r"\s+", " ", name).lstrip()
+    # Shorten the title, never the extension.
+    return name[:200 - len(ext)] + ext
 
 
 def match_downloaded_ttml_files(db, store_collection_id, directory):
