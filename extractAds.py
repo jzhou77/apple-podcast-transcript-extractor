@@ -185,7 +185,7 @@ def cmd_ads(args):
     db = ads_db.connect(args.ads_db)
     rows = db.execute("""
         SELECT e.pub_date, e.episode_title, o.begin, o.end, a.kind, a.business, o.url, o.code, a.id
-        FROM occurrences o JOIN ads a ON a.id = o.ad_id JOIN episodes e ON e.id = o.episode_row
+        FROM occurrences o JOIN ads a ON a.id = o.ad_id JOIN unique_episodes e ON e.id = o.episode_row
         WHERE e.show_collection_id = ? ORDER BY e.pub_date DESC, o.begin""", (cid,)).fetchall()
     db.close()
     if not rows:
@@ -209,7 +209,7 @@ def cmd_ad(args):
     print(f"#{ad[0]} {ad[1]} ({ad[2]}, {ad[3] or 'no domain'})\n\n{ad[4]}\n")
     for pub, show, ep_title, begin, end, code, urls in db.execute("""
             SELECT e.pub_date, e.show_title, e.episode_title, o.begin, o.end, o.code, o.urls
-            FROM occurrences o JOIN episodes e ON e.id = o.episode_row
+            FROM occurrences o JOIN unique_episodes e ON e.id = o.episode_row
             WHERE o.ad_id = ? ORDER BY e.pub_date DESC""", (args.ad_id,)):
         code_str = f"  code {code}" if code else ""
         print(f"  {pub}  {show} - {ep_title}  [{fmt_time(begin)}-{fmt_time(end)}]{code_str}  {', '.join(json.loads(urls or '[]'))}")

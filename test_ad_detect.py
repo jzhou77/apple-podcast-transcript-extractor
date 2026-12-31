@@ -298,6 +298,29 @@ class TestAdsDb(unittest.TestCase):
             self.assertIsNone(ads_db.ad_ranges_for_episode(db, "/x/other.ttml"))
             db.close()
 
+    def test_same_episode_in_two_files_counts_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = ads_db.connect(os.path.join(tmp, "ads.sqlite"))
+            sentences = parse_sentences(make_ttml([
+                host(*TALK[:20]),
+                host("Let's take a quick break.", *UNCHAINED_AD, "All right, back to the show."),
+                host(*TALK[20:]),
+            ]))
+            blocks = detect_ads(sentences, SHOW)
+            matcher = ads_db.CreativeMatcher(db)
+            # Episode 1 from the cache and a download, episode 2, and two files
+            # whose episode is unknown (those must not be merged).
+            for path, episode_id in (("/cache/1.ttml", 1), ("/ttmls/1.ttml", 1), ("/ttmls/2.ttml", 2),
+                                     ("/ttmls/a.ttml", None), ("/ttmls/b.ttml", None)):
+                meta = {"episode_id": episode_id, "podcast_title": SHOW, "pub_date_str": "2026-11-01"}
+                ads_db.save_episode(db, matcher, path, 1.0, meta, 600.0, blocks)
+
+            self.assertEqual(ads_db.query_coupons(db)[0][-1], 4)
+            # Each file keeps its own ad times for --no-ads.
+            for path in ("/cache/1.ttml", "/ttmls/1.ttml"):
+                self.assertEqual(len(ads_db.ad_ranges_for_episode(db, path)), 1)
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

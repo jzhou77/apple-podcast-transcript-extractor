@@ -46,8 +46,19 @@ CREATE TABLE IF NOT EXISTS occurrences (
 CREATE INDEX IF NOT EXISTS occurrences_episode ON occurrences(episode_row);
 CREATE INDEX IF NOT EXISTS occurrences_ad ON occurrences(ad_id);
 CREATE INDEX IF NOT EXISTS ads_business ON ads(business_key);
+CREATE INDEX IF NOT EXISTS episodes_episode_id ON episodes(episode_id);
 
 DROP VIEW IF EXISTS coupons;
+DROP VIEW IF EXISTS unique_episodes;
+
+-- An episode can be scanned from two files: the app's cache and a download by
+-- fetchTranscripts.py. Both rows are kept, because ad times belong to one file,
+-- but anything that counts or lists episodes should use only the newest row.
+CREATE VIEW unique_episodes AS
+SELECT * FROM episodes e
+WHERE e.episode_id IS NULL
+   OR e.id = (SELECT MAX(id) FROM episodes WHERE episode_id = e.episode_id);
+
 CREATE VIEW coupons AS
 SELECT
     a.business                                   AS business,
@@ -55,7 +66,7 @@ SELECT
     o.code                                       AS code,
     (SELECT o2.offer FROM occurrences o2
        JOIN ads a2 ON a2.id = o2.ad_id
-       JOIN episodes e2 ON e2.id = o2.episode_row
+       JOIN unique_episodes e2 ON e2.id = o2.episode_row
       WHERE a2.business_key = a.business_key
         AND COALESCE(o2.url, '') = COALESCE(o.url, '')
         AND COALESCE(o2.code, '') = COALESCE(o.code, '')
@@ -67,7 +78,7 @@ SELECT
     COUNT(*)                                     AS times_seen
 FROM occurrences o
 JOIN ads a ON a.id = o.ad_id
-JOIN episodes e ON e.id = o.episode_row
+JOIN unique_episodes e ON e.id = o.episode_row
 WHERE a.kind = 'sponsor' AND (o.url IS NOT NULL OR o.code IS NOT NULL)
 GROUP BY a.business_key, COALESCE(o.url, ''), COALESCE(o.code, '');
 """
